@@ -6,9 +6,15 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
 
 APP_DIR = Path(__file__).resolve().parent
 SAVE_FILE = APP_DIR / "bubble_bloom_save.json"
+MUSIC_FILE = APP_DIR / "bubble_bloom_music.wav"
 
 # สีหลักของเกม
 SKY = "#F5F7FF"
@@ -43,10 +49,10 @@ CUP_BUNDLE_COST = sum(item["cost"] for item in INGREDIENTS.values())
 EVENTS = [
     {"name": "วันปกติ", "icon": "☀", "text": "อากาศดี ลูกค้าแวะมาเรื่อย ๆ", "factor": 1.0, "rent": 25, "color": YELLOW, "background": "#E8E4FF"},
     {"name": "ฝนตกปรอย ๆ", "icon": "☂", "text": "คนออกจากบ้านน้อยลง แต่ยังมีลูกค้าแวะซื้อ", "factor": 0.72, "rent": 22, "color": "#98B7E7", "background": "#DDEBFA"},
-    {"name": "รีวิวไวรัล!", "icon": "✦", "text": "ครีเอเตอร์รีวิวร้าน ลูกค้าเพิ่มและค่าเช่าพื้นที่สูงขึ้น", "factor": 1.55, "rent": 34, "color": PINK, "background": "#FBE1EF"},
-    {"name": "วันเงินเดือนออก", "icon": "♥", "text": "ลูกค้ามีกำลังซื้อสูง แต่ค่าเช่าพื้นที่แพงเป็นพิเศษ", "factor": 1.65, "rent": 58, "color": PURPLE, "background": "#FFF0C9"},
+    {"name": "รีวิวไวรัล!", "icon": "✦", "text": "ครีเอเตอร์รีวิวร้าน ลูกค้าแวะมามากขึ้นและค่าเช่าสูงขึ้น", "factor": 1.15, "rent": 34, "color": PINK, "background": "#FBE1EF"},
+    {"name": "วันเงินเดือนออก", "icon": "♥", "text": "ลูกค้ามีกำลังซื้อเพิ่ม แวะมามากขึ้น แต่ค่าเช่าแพงเป็นพิเศษ", "factor": 1.1, "rent": 58, "color": PURPLE, "background": "#FFF0C9"},
     {"name": "โปรโมชันร้านข้าง ๆ", "icon": "!", "text": "คู่แข่งลดราคา ลูกค้าของเราลดลง", "factor": 0.78, "rent": 25, "color": RED, "background": "#FCE4E8"},
-    {"name": "วันสิ้นเดือน (สิ้นใจ)", "icon": "◔", "text": "หลายคนรอเงินเดือน ลูกค้ามีน้อยและระวังการใช้เงิน", "factor": 0.38, "rent": 18, "color": "#8390A8", "background": "#E4E8EF"},
+    {"name": "วันสิ้นเดือน (สิ้นใจ)", "icon": "◔", "text": "คนยังแวะร้านตามปกติ แต่จะลังเลถ้าราคาชานมแพง", "factor": 1.0, "price_sensitivity": 1.6, "rent": 18, "color": "#8390A8", "background": "#E4E8EF"},
 ]
 
 
@@ -146,21 +152,38 @@ def consume_stock(state, key, quantity):
     state["inventory"][key] -= quantity
 
 
-def price_multiplier(price):
-    """ราคาถูกดึงดูดลูกค้าเพิ่ม ส่วนราคาแพงทำให้ลูกค้าลดลง."""
-    return max(0.02, 1.55 - (price * 0.03))
+def price_multiplier(price, price_sensitivity=1.0):
+    """ราคาไม่เกิน 37 ดึงดูดลูกค้า ส่วนราคาที่แพงกว่าจะลดกำลังซื้อ."""
+    if price <= 37:
+        return min(1.2, 1.0 + ((37 - price) * 0.012))
+    premium = price - 37
+    return max(0.05, 1.0 - (premium * 0.035 * price_sensitivity))
 
 
-def calculate_customers(price, reputation, event_factor, base_customers):
-    """คำนวณความต้องการของลูกค้าโดยไม่ยุ่งกับส่วนแสดงผลของเกม."""
-    customers = (base_customers + (reputation * 2)) * price_multiplier(price) * event_factor
-    return max(0, round(customers))
+def calculate_customers(price, reputation, event_factor, base_customers,
+                        capacity=None, price_sensitivity=1.0):
+    """คำนวณคนที่มาโดยอิงจำนวนแก้วพร้อมขาย ราคา ชื่อเสียง และเหตุการณ์."""
+    if capacity is None:
+        capacity = base_customers
+    if capacity <= 0:
+        return 0
+    random_traffic = max(3, min(9, base_customers))
+    crowd_factor = 0.60 + ((random_traffic - 6) * 0.0065)
+    reputation_factor = 0.9 + (max(0, min(5, reputation)) * 0.025)
+    expected_customers = (
+        capacity * crowd_factor * reputation_factor * event_factor
+        * price_multiplier(price, price_sensitivity)
+    )
+    return max(0, round(expected_customers))
 
 
 def resolve_day(state, event, base_customers):
     """ขายชานมหนึ่งวันและคืนข้อมูลผลลัพธ์ โดยแก้ไขสถานะเกมที่รับเข้ามา."""
     possible = servings_available(state["inventory"])
-    demand = calculate_customers(state["price"], state["reputation"], event["factor"], base_customers)
+    demand = calculate_customers(
+        state["price"], state["reputation"], event["factor"], base_customers,
+        capacity=possible, price_sensitivity=event.get("price_sensitivity", 1.0),
+    )
     sold = min(possible, demand)
     for key in INGREDIENTS:
         consume_stock(state, key, sold)
@@ -268,6 +291,8 @@ class BubbleBloomGame:
         self.root.option_add("*Font", ("Leelawadee UI", 10))
         self.state = default_state()
         self.profile = load_profile()
+        self.music_enabled = True
+        self.music_available = winsound is not None and MUSIC_FILE.is_file()
         self.game_started = False
         self.last_result = None
         self.selling_in_progress = False
@@ -278,6 +303,9 @@ class BubbleBloomGame:
         self.configure_styles()
         self.build_shell()
         self.show_title()
+        self.update_music_button()
+        self.start_background_music()
+        self.root.protocol("WM_DELETE_WINDOW", self.close_app)
 
     def configure_styles(self):
         style = ttk.Style()
@@ -308,6 +336,12 @@ class BubbleBloomGame:
         self.day_badge.pack(side="left", padx=4)
         self.coin_badge = self.make_badge(self.hud, "✦ 220", YELLOW_PALE, "#B88928")
         self.coin_badge.pack(side="left", padx=4)
+        self.music_button = tk.Button(self.hud, text="♫ ปิดเพลง", command=self.toggle_music,
+                                      bg=PURPLE_PALE, fg=PURPLE, activebackground="#DED8FF",
+                                      activeforeground=PURPLE, relief="flat", bd=0, padx=12, pady=6,
+                                      highlightthickness=1, highlightbackground="#D9D2F5",
+                                      font=("Leelawadee UI", 9, "bold"), cursor="hand2")
+        self.music_button.pack(side="left", padx=(5, 0))
         self.restart_button = tk.Button(self.hud, text="↻ เริ่มใหม่", command=self.confirm_restart,
                                         bg=SKY, fg=MUTED, relief="flat", bd=0, padx=8,
                                         font=("Leelawadee UI", 9, "bold"), cursor="hand2")
@@ -354,6 +388,56 @@ class BubbleBloomGame:
         day_text = "RESULT" if self.state["day"] > DAYS_TO_PLAY else f"DAY {self.state['day']} / {DAYS_TO_PLAY}"
         self.day_badge.configure(text=day_text)
         self.coin_badge.configure(text=f"✦ {self.state['coins']}")
+
+    def update_music_button(self):
+        if not self.music_available:
+            self.music_button.configure(text="♫ ไม่มีเสียง", state="disabled", fg=MUTED,
+                                        bg="#F0EEF5", highlightbackground="#E5E1ED")
+        elif self.music_enabled:
+            self.music_button.configure(text="♫ ปิดเพลง", state="normal", fg=PURPLE,
+                                        bg=PURPLE_PALE, highlightbackground="#D9D2F5")
+        else:
+            self.music_button.configure(text="♫ เปิดเพลง", state="normal", fg=INK,
+                                        bg=YELLOW_PALE, highlightbackground="#F2E2B8")
+
+    def start_background_music(self):
+        if not self.music_available or winsound is None:
+            return
+        try:
+            winsound.PlaySound(
+                str(MUSIC_FILE),
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP,
+            )
+            self.music_enabled = True
+        except (OSError, RuntimeError):
+            self.music_available = False
+            self.music_enabled = False
+        self.update_music_button()
+
+    def stop_background_music(self):
+        if winsound is not None:
+            try:
+                winsound.PlaySound(None, 0)
+            except RuntimeError:
+                self.music_available = False
+        self.music_enabled = False
+        self.update_music_button()
+
+    def toggle_music(self):
+        if not self.music_available:
+            return
+        if self.music_enabled:
+            self.stop_background_music()
+        else:
+            self.start_background_music()
+
+    def close_app(self):
+        if winsound is not None:
+            try:
+                winsound.PlaySound(None, 0)
+            except RuntimeError:
+                pass
+        self.root.destroy()
 
     def show_title(self):
         self.game_started = False
@@ -804,9 +888,13 @@ class BubbleBloomGame:
                 canvas.create_text(x, 120 + (offset % 2) * 24, text="✦", fill=YELLOW,
                                    font=("Leelawadee UI", 22, "bold"), tags="weather")
         title = f"{event['icon']}  วันนี้: {event['name']}"
-        if event["factor"] < 0.9:
+        if event["name"] == "วันสิ้นเดือน (สิ้นใจ)" and self.state["price"] > 37:
+            cue = "ลูกค้ายังมา แต่ราคาสูงทำให้ลังเลและซื้อน้อยลง"
+        elif event["name"] == "วันสิ้นเดือน (สิ้นใจ)":
+            cue = "คนมาได้ตามปกติ ถ้าตั้งราคาไม่แพงก็มีโอกาสขายได้เรื่อย ๆ"
+        elif event["factor"] < 0.9:
             cue = "ลูกค้ามาน้อยกว่าวันปกติ"
-        elif event["factor"] > 1.1:
+        elif event["factor"] >= 1.1:
             cue = "วันนี้มีโอกาสได้ลูกค้าเพิ่ม!"
         else:
             cue = "วันนี้ลูกค้ามาตามปกติ"
@@ -815,15 +903,15 @@ class BubbleBloomGame:
         canvas.create_text(canvas.winfo_width() / 2, 65, text=event["text"], fill=INK,
                            font=("Leelawadee UI", 12, "bold"), tags="weather")
         self.message_box.configure(text=f"{cue}\nเตรียมดูว่าลูกค้าจะเข้าร้านกี่คนนะ!", fg=event["color"])
-        self.animate_customer_wave(0, min(5, self.last_result["demand"]))
+        self.animate_customer_wave(0, min(8, self.last_result["demand"]))
 
     def animate_customer_wave(self, index, total):
         if index >= total or not self.canvas.winfo_exists():
             return
         tag = f"walkin_{index}"
         height = self.canvas.winfo_height()
-        y = height * .70 + (index % 2) * 13
-        x = -45
+        y = height * .68 + (index % 3) * 16
+        x = -45 - (index // 3) * 24
         shirt = ["#8976D9", "#65BFA7", "#F08FAF", "#E5AA54", "#80A5DA"][index % 5]
         self.canvas.create_oval(x - 14, y - 45, x + 14, y - 17, fill="#FFD6AA", outline="#D9A98B", tags=tag)
         self.canvas.create_arc(x - 16, y - 48, x + 16, y - 20, start=0, extent=180,

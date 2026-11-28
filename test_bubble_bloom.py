@@ -25,16 +25,50 @@ class BubbleBloomLogicTests(unittest.TestCase):
         self.assertGreater(result["sold"], 0)
         self.assertEqual(result["event"], "ฝนตกปรอย ๆ")
 
-    def test_payday_has_higher_rent_and_month_end_has_fewer_buyers(self):
+    def test_payday_has_more_walkins_but_month_end_keeps_normal_traffic(self):
         payday = next(event for event in EVENTS if event["name"] == "วันเงินเดือนออก")
         month_end = next(event for event in EVENTS if event["name"] == "วันสิ้นเดือน (สิ้นใจ)")
         self.assertGreater(payday["rent"], DAILY_RENT)
-        self.assertLess(month_end["factor"], payday["factor"])
-        self.assertGreater(calculate_customers(25, 1, payday["factor"], 8),
-                           calculate_customers(25, 1, month_end["factor"], 8))
+        normal = next(event for event in EVENTS if event["name"] == "วันปกติ")
+        cheap_payday = calculate_customers(25, 1, payday["factor"], 6, capacity=10)
+        cheap_month_end = calculate_customers(
+            25, 1, month_end["factor"], 6, capacity=10,
+            price_sensitivity=month_end["price_sensitivity"],
+        )
+        expensive_normal = calculate_customers(50, 1, normal["factor"], 6, capacity=10)
+        expensive_month_end = calculate_customers(
+            50, 1, month_end["factor"], 6, capacity=10,
+            price_sensitivity=month_end["price_sensitivity"],
+        )
+        self.assertGreater(cheap_payday, cheap_month_end)
+        self.assertGreaterEqual(cheap_month_end, 6)
+        self.assertLess(expensive_month_end, expensive_normal)
 
     def test_very_high_price_can_leave_no_customers(self):
-        self.assertEqual(calculate_customers(60, 1, 1.0, 8), 0)
+        month_end = next(event for event in EVENTS if event["name"] == "วันสิ้นเดือน (สิ้นใจ)")
+        customers = calculate_customers(
+            60, 1, month_end["factor"], 6, capacity=5,
+            price_sensitivity=month_end["price_sensitivity"],
+        )
+        self.assertEqual(customers, 0)
+
+    def test_customer_count_tracks_available_cups(self):
+        fewer_cups = calculate_customers(37, 1, 1.0, 6, capacity=5)
+        many_cups = calculate_customers(37, 1, 1.0, 6, capacity=10)
+        self.assertEqual(many_cups, 6)
+        self.assertGreater(many_cups, fewer_cups)
+
+    def test_payday_with_cheap_price_and_ten_cups_draws_seven_or_eight(self):
+        payday = next(event for event in EVENTS if event["name"] == "วันเงินเดือนออก")
+        customers = calculate_customers(25, 1, payday["factor"], 6, capacity=10)
+        self.assertIn(customers, (7, 8))
+
+    def test_rain_reduces_walkins_without_changing_price(self):
+        rain = next(event for event in EVENTS if event["name"] == "ฝนตกปรอย ๆ")
+        normal = next(event for event in EVENTS if event["name"] == "วันปกติ")
+        normal_count = calculate_customers(37, 1, normal["factor"], 6, capacity=10)
+        rainy_count = calculate_customers(37, 1, rain["factor"], 6, capacity=10)
+        self.assertLess(rainy_count, normal_count)
 
     def test_stock_leftover_when_demand_is_lower_than_capacity(self):
         state = default_state()
@@ -53,9 +87,9 @@ class BubbleBloomLogicTests(unittest.TestCase):
         state = default_state()
         state["inventory"] = {"tea": 2, "milk": 3, "pearls": 5, "cups": 4}
         result = resolve_day(state, EVENTS[2], 20)
-        self.assertEqual(result["sold"], 2)
-        self.assertEqual(state["coins"], 260)
-        self.assertEqual(servings_available(state["inventory"]), 0)
+        self.assertLessEqual(result["sold"], 2)
+        self.assertEqual(state["coins"], 220 + result["income"] - result["rent"])
+        self.assertEqual(servings_available(state["inventory"]), 2 - result["sold"])
 
     def test_sale_records_a_day_and_moves_to_next_day(self):
         state = default_state()
